@@ -14,11 +14,13 @@ use App\Models\Contract;
 use App\Models\User;
 use App\Services\ContractService;
 use App\Services\ContractUkepSigningService;
+use App\Services\Signature\SignatureVerifier;
 use Database\Seeders\ApplicationTemplateSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
+use Tests\Support\FakeSignatureVerifier;
 use Tests\TestCase;
 
 class ContractUkepSigningTest extends TestCase
@@ -36,8 +38,23 @@ class ContractUkepSigningTest extends TestCase
         Storage::fake('local');
         config(['contracts.signing_power_threshold_kw' => 670]);
 
-        $this->ukep      = app(ContractUkepSigningService::class);
+        // По умолчанию подпись считается верной: этот файл проверяет
+        // логику подписания, а не криптографию. Тесты на сбои проверки
+        // подменяют проверяльщик у себя через withVerifier().
+        $this->withVerifier(FakeSignatureVerifier::valid());
+
         $this->contracts = app(ContractService::class);
+    }
+
+    /**
+     * Подменить проверяльщик и пересобрать сервис подписания.
+     * Порядок важен: сервис берёт проверяльщик при создании.
+     */
+    private function withVerifier(SignatureVerifier $verifier): void
+    {
+        $this->app->instance(SignatureVerifier::class, $verifier);
+
+        $this->ukep = app(ContractUkepSigningService::class);
     }
 
     /**
@@ -54,6 +71,7 @@ class ContractUkepSigningTest extends TestCase
             'last_name'   => 'Иванов',
             'first_name'  => 'Иван',
             'phone'       => '89000000000',
+            'inn'         => '220112345678',
             'email'       => 'ivan@example.test',
         ]);
 
@@ -147,6 +165,101 @@ class ContractUkepSigningTest extends TestCase
         $contract = $this->awaitingContract();
 
         Storage::disk('local')->put($contract->file_path, 'подменённый договор');
+
+        $this->expectException(ValidationException::class);
+        $this->ukep->sign($contract, $this->user, $this->sig());
+    }
+
+    // --- Криптографическая проверка подписи -------------------------------
+
+    public function test_certificate_data_is_saved_with_the_signature(): void
+    {
+        $contract = $this->awaitingContract();
+
+        $signature = $this->ukep->sign($contract, $this->user, $this->sig());
+
+        $this->assertStringContainsString('Иванов', $signature->certificate_subject);
+        $this->assertSame('1A2B3C4D5E6F', $signature->certificate_serial);
+        $this->assertSame('220112345678', $signature->certificate_inn);
+        $this->assertNotNull($signature->certificate_valid_from);
+        $this->assertNotNull($signature->certificate_valid_to);
+    }
+
+    public function test_invalid_signature_is_rejected(): void
+    {
+        $this->withVerifier(FakeSignatureVerifier::invalid());
+        $contract = $this->awaitingContract();
+
+        $this->expectException(ValidationException::class);
+        $this->ukep->sign($contract, $this->user, $this->sig());
+    }
+
+    public function test_invalid_signature_leaves_the_contract_untouched(): void
+    {
+        $this->withVerifier(FakeSignatureVerifier::invalid());
+        $contract = $this->awaitingContract();
+
+        try {
+            $this->ukep->sign($contract, $this->user, $this->sig());
+        } catch (ValidationException) {
+            // ожидаемо
+        }
+
+        $fresh = $contract->fresh();
+        $this->assertSame(ContractStatus::AwaitingClient->value, $fresh->status);
+        $this->assertNull($fresh->clientSignature()->first());
+    }
+
+    /**
+     * Ключевое требование: непроверенная подпись в базу не попадает.
+     * Если проверку выполнить не удалось — отказываем так же, как при
+     * неверной подписи.
+     */
+    public function test_unavailable_verifier_blocks_signing(): void
+    {
+        $this->withVerifier(FakeSignatureVerifier::unavailable());
+        $contract = $this->awaitingContract();
+
+        try {
+            $this->ukep->sign($contract, $this->user, $this->sig());
+            $this->fail('Подписание должно было быть отклонено');
+        } catch (ValidationException) {
+            // ожидаемо
+        }
+
+        $fresh = $contract->fresh();
+        $this->assertSame(ContractStatus::AwaitingClient->value, $fresh->status);
+        $this->assertNull($fresh->clientSignature()->first());
+    }
+
+    public function test_mismatched_certificate_inn_is_rejected(): void
+    {
+        $this->withVerifier(FakeSignatureVerifier::valid(certificateInn: '9999999999'));
+        $contract = $this->awaitingContract();
+
+        $this->expectException(ValidationException::class);
+        $this->ukep->sign($contract, $this->user, $this->sig());
+    }
+
+    public function test_expired_certificate_is_rejected(): void
+    {
+        $this->withVerifier(FakeSignatureVerifier::valid(
+            certificateValidFrom: now()->subYear(),
+            certificateValidTo: now()->subDay(),
+        ));
+        $contract = $this->awaitingContract();
+
+        $this->expectException(ValidationException::class);
+        $this->ukep->sign($contract, $this->user, $this->sig());
+    }
+
+    public function test_not_yet_valid_certificate_is_rejected(): void
+    {
+        $this->withVerifier(FakeSignatureVerifier::valid(
+            certificateValidFrom: now()->addDay(),
+            certificateValidTo: now()->addYear(),
+        ));
+        $contract = $this->awaitingContract();
 
         $this->expectException(ValidationException::class);
         $this->ukep->sign($contract, $this->user, $this->sig());

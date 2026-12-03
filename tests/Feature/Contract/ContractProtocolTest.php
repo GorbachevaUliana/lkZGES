@@ -15,11 +15,13 @@ use App\Models\User;
 use App\Services\ContractProtocolService;
 use App\Services\ContractService;
 use App\Services\ContractUkepSigningService;
+use App\Services\Signature\SignatureVerifier;
 use Database\Seeders\ApplicationTemplateSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
 use Tests\TestCase;
+use Tests\Support\FakeSignatureVerifier;
 
 class ContractProtocolTest extends TestCase
 {
@@ -39,7 +41,8 @@ class ContractProtocolTest extends TestCase
 
         $this->protocols = app(ContractProtocolService::class);
         $this->contracts = app(ContractService::class);
-        $this->ukep      = app(ContractUkepSigningService::class);
+        $this->app->instance(SignatureVerifier::class, FakeSignatureVerifier::valid());
+        $this->ukep = app(ContractUkepSigningService::class);
     }
 
     private function awaitingContract(): Contract
@@ -52,7 +55,7 @@ class ContractProtocolTest extends TestCase
             'last_name'    => 'Иванов',
             'first_name'   => 'Иван',
             'company_name' => 'ООО «Тест»',
-            'inn'          => '2205001234',
+            'inn'          => '220112345678',
             'phone'        => '89000000000',
             'email'        => 'test@example.test',
         ]);
@@ -92,7 +95,7 @@ class ContractProtocolTest extends TestCase
         $this->assertSame($contract->file_hash, $data['file_hash']);
         $this->assertStringContainsString('700', $data['signing_reason']);
         $this->assertStringContainsString(SigningReason::PowerThreshold->label(), $data['signing_reason']);
-        $this->assertSame('2205001234', $data['client_inn']);
+        $this->assertSame('220112345678', $data['client_inn']);
     }
 
     public function test_protocol_lists_both_signatures(): void

@@ -4,7 +4,7 @@ namespace App\Providers;
 
 use App\Models\User;
 use Illuminate\Support\Facades\Gate;
-use Illuminate\Support\ServiceProvider; // Не забудь импортировать вверху файла
+use Illuminate\Support\ServiceProvider;
 use Inertia\Inertia;
 
 class AppServiceProvider extends ServiceProvider
@@ -14,7 +14,13 @@ class AppServiceProvider extends ServiceProvider
      */
     public function register(): void
     {
-        //
+            $this->app->bind(
+            \App\Services\Signature\SignatureVerifier::class,
+            fn () => new \App\Services\Signature\CryptoProSignatureVerifier(
+                config('contracts.cryptcp_path'),
+                config('contracts.cryptcp_timeout'),
+            ),
+        );
     }
 
     /**
@@ -22,17 +28,10 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot()
     {
-        // Определение права "создавать тикеты".
-        // Раньше тут была отдельная, более мягкая копия правила (роль client
-        // ИЛИ есть одобренная заявка), а настоящая, более строгая версия с
-        // проверкой активного объекта жила в User::canCreateTickets() и
-        // реально нигде не вызывалась (только из неподключённого middleware).
-        // Теперь источник правды один — этот Gate просто делегирует методу модели.
         Gate::define('create-tickets', function (User $user) {
             return $user->canCreateTickets();
         });
 
-        // Твой текущий Inertia Share (оставляем как есть)
         Inertia::share([
             'auth' => function () {
                 return [
@@ -41,20 +40,6 @@ class AppServiceProvider extends ServiceProvider
                         : null,
                 ];
             },
-            // ClientLayout решает, показывать ли полное меню, по
-            // hasActiveProperties — но раньше этот проп передавал только
-            // Client/DashboardController::index(), а не остальные методы
-            // (например, documents()). На страницах, которые его не
-            // передавали, меню клиента с активным объектом откатывалось к
-            // урезанному варианту для заявителя. Через общий Inertia::share()
-            // это больше не зависит от того, что именно передал конкретный
-            // контроллер.
-            //
-            // (Раньше эта же правка ошибочно вносилась в
-            // App\Http\Middleware\HandleInertiaRequests — этот класс
-            // существует в проекте, но нигде не зарегистрирован и реально
-            // не выполняется. Правку перенесла сюда, в место, которое
-            // приложение действительно использует.)
             'hasActiveProperties' => function () {
                 $user = auth()->user();
 

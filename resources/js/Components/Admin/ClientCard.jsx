@@ -22,23 +22,7 @@ function TabPanel({ children, value, index }) {
     return value === index ? <Box sx={{ py: 3 }}>{children}</Box> : null;
 }
 
-// Ключ вынесен в .env (VITE_DADATA_KEY) вместо хардкода в исходнике —
-// теперь его можно менять/ротировать без правки кода и держать разным
-// для разных окружений. Он всё равно попадёт в собранный клиентский
-// бандл (иначе подсказки адреса не заработают в браузере) — стоит
-// отдельно проверить в личном кабинете DaData, что ключ ограничен по
-// домену.
 const DADATA_API_KEY = import.meta.env.VITE_DADATA_KEY || '';
-
-// Вынесено на уровень модуля и обёрнуто в forwardRef по двум причинам:
-// 1) MUI пытается прокинуть ref в inputComponent — обычная функция-
-//    компонент ref принять не может, отсюда предупреждение в консоли
-//    "Function components cannot be given refs".
-// 2) Если определять компонент прямо внутри рендера ClientCard, при
-//    каждом ре-рендере React считает это НОВЫМ типом компонента и
-//    полностью размонтирует/монтирует AddressSuggestions заново — вместе
-//    с его внутренним состоянием (открытый список подсказок, фокус).
-//    На каждый чих formData это подсказки адреса тихо сбрасывало.
 const AddressSuggestionsInput = React.forwardRef(function AddressSuggestionsInput(
     { inputRef, onAddressChange, ...props },
     ref
@@ -88,10 +72,8 @@ export default function ClientCard({
         if (!file) return;
 
         router.post(route('admin.clients.upload', data.id), { file }, {
-            forceFormData: true, // Здесь он нужен, так как загружается файл
+            forceFormData: true,
             onSuccess: (page) => {
-                // clients приходит пагинированным ({ data: [...] }) — прямой
-                // .find() на нём падал так же, как в TicketCard.
                 const clientsList = Array.isArray(page.props.clients)
                     ? page.props.clients
                     : (page.props.clients?.data || []);
@@ -101,8 +83,6 @@ export default function ClientCard({
             }
         });
     };
-
-    // ИСПРАВЛЕНИЕ №2: Надежное вычисление ФИО и отображаемого имени с подстраховками
     const fullName = [data.last_name, data.first_name, data.middle_name]
         .map(str => str?.trim())
         .filter(Boolean)
