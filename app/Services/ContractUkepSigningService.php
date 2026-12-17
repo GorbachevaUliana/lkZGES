@@ -2,15 +2,13 @@
 
 namespace App\Services;
 
-use App\DTO\Contract\SignatureVerificationResult;
 use App\Enums\ContractStatus;
 use App\Enums\SignatureMethod;
 use App\Enums\SignerType;
-use App\Exceptions\SignatureVerificationUnavailable;
 use App\Models\Contract;
 use App\Models\ContractSignature;
 use App\Models\User;
-use App\Services\Signature\SignatureVerifier;
+use App\Services\Signature\SignatureCheck;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -23,7 +21,7 @@ class ContractUkepSigningService
     public function __construct(
         private ContractService $contracts,
         private ContractProtocolService $protocols,
-        private SignatureVerifier $verifier,
+        private SignatureCheck $signatureCheck,
     ) {}
 
     /**
@@ -73,7 +71,7 @@ class ContractUkepSigningService
         }
 
         // Проверка идёт до транзакции: если она не прошла, сохранять нечего.
-        $verification = $this->verify($contract, $signatureFile);
+        $verification = $this->signatureCheck->check($contract, $signatureFile, 'file');
 
         $signature = DB::transaction(function () use ($contract, $signatureFile, $verification, $ip, $userAgent) {
             $path = $signatureFile->storeAs(
@@ -120,89 +118,5 @@ class ContractUkepSigningService
         }
 
         return $signature;
-    }
-
-    /**
-     * Криптографическая проверка открепленной подписи.
-     */
-    private function verify(Contract $contract, UploadedFile $signatureFile): SignatureVerificationResult
-    {
-        $documentPath  = Storage::disk('local')->path($contract->file_path);
-        $signaturePath = $signatureFile->getRealPath();
-
-        try {
-            $result = $this->verifier->verify($documentPath, (string) $signaturePath);
-        } catch (SignatureVerificationUnavailable $e) {
-            Log::error('Проверка подписи не выполнена: ' . $e->getMessage(), [
-                'contract_id' => $contract->id,
-                'user_id'     => $contract->client?->user_id,
-            ]);
-
-            throw ValidationException::withMessages([
-                'file' => 'Сейчас не удаётся проверить подпись. Попробуйте позже или обратитесь в службу поддержки.',
-            ]);
-        }
-
-        if (! $result->isValid) {
-            Log::warning('Подпись не прошла проверку', [
-                'contract_id' => $contract->id,
-                'user_id'     => $contract->client?->user_id,
-            ]);
-
-            throw ValidationException::withMessages([
-                'file' => 'Подпись не прошла проверку. Убедитесь, что подписан именно этот файл договора.',
-            ]);
-        }
-
-        $this->ensureCertificateIsActive($contract, $result);
-        $this->ensureCertificateInnMatches($contract, $result);
-
-        return $result;
-    }
-
-    /**
-     * Проверка срока действия сертификата на момент подписания.
-     */
-    private function ensureCertificateIsActive(Contract $contract, SignatureVerificationResult $result): void
-    {
-        $now = now();
-
-        $notYetValid = $result->certificateValidFrom !== null && $now->lt($result->certificateValidFrom);
-        $expired     = $result->certificateValidTo !== null && $now->gt($result->certificateValidTo);
-
-        if ($notYetValid || $expired) {
-            Log::warning('Сертификат подписи недействителен по сроку', [
-                'contract_id' => $contract->id,
-                'user_id'     => $contract->client?->user_id,
-                'valid_from'  => $result->certificateValidFrom?->toIso8601String(),
-                'valid_to'    => $result->certificateValidTo?->toIso8601String(),
-            ]);
-
-            throw ValidationException::withMessages([
-                'file' => 'Срок действия сертификата электронной подписи истёк или ещё не наступил.',
-            ]);
-        }
-    }
-
-    /**
-     * Сверка ИНН из сертификата с ИНН клиента (юрлица или ИП).
-     */
-    private function ensureCertificateInnMatches(Contract $contract, SignatureVerificationResult $result): void
-    {
-        $certInn   = preg_replace('/\D+/', '', (string) $result->certificateInn);
-        $clientInn = preg_replace('/\D+/', '', (string) $contract->client?->inn);
-
-        if ($certInn !== '' && $clientInn !== '' && $certInn !== $clientInn) {
-            Log::warning('ИНН в сертификате не совпадает с ИНН клиента', [
-                'contract_id' => $contract->id,
-                'user_id'     => $contract->client?->user_id,
-                'cert_inn'    => $certInn,
-                'client_inn'  => $clientInn,
-            ]);
-
-            throw ValidationException::withMessages([
-                'file' => 'ИНН в сертификате электронной подписи не совпадает с ИНН вашей организации или ИП.',
-            ]);
-        }
     }
 }

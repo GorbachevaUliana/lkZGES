@@ -11,6 +11,7 @@ use App\Models\Contract;
 use App\Models\Document;
 use App\Models\ContractSignature;
 use App\Models\User;
+use App\Services\Signature\SignatureCheck;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
@@ -21,6 +22,7 @@ class ContractService
 {
     public function __construct(
         private ContractSigningModeService $signingMode,
+        private SignatureCheck $signatureCheck,
     ) {}
 
     /**
@@ -148,9 +150,9 @@ class ContractService
      *
      * Оператор подписывает PDF токеном у себя на компьютере (КриптоАРМ),
      * получает файл открепленной подписи .sig и загружает его сюда.
-     * Криптографически подпись здесь не проверяется — это отдельная задача
-     * на будущее. Мы фиксируем, какой файл был подписан (по хешу), кем
-     * загружена подпись и когда.
+     * Подпись проверяется криптографически ДО сохранения — по тем же
+     * правилам, что и подпись клиента. Если проверка не прошла, ранее
+     * загруженная подпись остаётся на месте.
      */
     public function attachOrganizationSignature(
         Contract $contract,
@@ -177,7 +179,9 @@ class ContractService
             ]);
         }
 
-        return DB::transaction(function () use ($contract, $signatureFile, $operator, $ip, $userAgent) {
+        $verification = $this->signatureCheck->check($contract, $signatureFile, 'signature');
+
+        return DB::transaction(function () use ($contract, $signatureFile, $verification, $operator, $ip, $userAgent) {
             $this->deleteDraftOrganizationSignature($contract);
 
             $path = $signatureFile->storeAs(
@@ -199,6 +203,11 @@ class ContractService
                 'signed_by_user_id'   => $operator->id,
                 'signature_file_path' => $path,
                 'signature_file_hash' => $signatureHash,
+                'certificate_subject'    => $verification->certificateSubject,
+                'certificate_serial'     => $verification->certificateSerial,
+                'certificate_inn'        => $verification->certificateInn,
+                'certificate_valid_from' => $verification->certificateValidFrom,
+                'certificate_valid_to'   => $verification->certificateValidTo,
                 'ip'                  => $ip,
                 'user_agent'          => $userAgent,
             ]);

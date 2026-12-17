@@ -232,13 +232,14 @@ class ContractUkepSigningTest extends TestCase
         $this->assertNull($fresh->clientSignature()->first());
     }
 
-    public function test_mismatched_certificate_inn_is_rejected(): void
+    public function test_representative_with_another_inn_can_sign(): void
     {
         $this->withVerifier(FakeSignatureVerifier::valid(certificateInn: '9999999999'));
         $contract = $this->awaitingContract();
 
-        $this->expectException(ValidationException::class);
-        $this->ukep->sign($contract, $this->user, $this->sig());
+        $signature = $this->ukep->sign($contract, $this->user, $this->sig());
+
+        $this->assertSame('9999999999', $signature->certificate_inn);
     }
 
     public function test_expired_certificate_is_rejected(): void

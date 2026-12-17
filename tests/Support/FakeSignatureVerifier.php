@@ -10,7 +10,7 @@ use Carbon\Carbon;
 /**
  * Подставной проверяльщик подписи для тестов.
  *
- * Настоящий ходит в cryptcp, которого на машине разработчика нет.
+ * Настоящий ходит в cryptcp.
  * Позволяет задать исход проверки и при необходимости подменить
  * данные сертификата (ИНН, срок действия) для сценариев отклонения.
  */
@@ -35,8 +35,8 @@ class FakeSignatureVerifier implements SignatureVerifier
             valid: true,
             available: true,
             certificateInn: $certificateInn,
-            certificateValidFrom: $certificateValidFrom ?? Carbon::parse('2026-01-01 00:00:00'),
-            certificateValidTo: $certificateValidTo ?? Carbon::parse('2027-01-01 00:00:00'),
+            certificateValidFrom: $certificateValidFrom ?? Carbon::now()->subYear(),
+            certificateValidTo: $certificateValidTo ?? Carbon::now()->addYear(),
         );
     }
 

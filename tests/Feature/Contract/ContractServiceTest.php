@@ -15,6 +15,8 @@ use App\Models\Client;
 use App\Models\Document;
 use App\Models\User;
 use App\Services\ContractService;
+use App\Services\Signature\SignatureVerifier;
+use Tests\Support\FakeSignatureVerifier;
 use Database\Seeders\ApplicationTemplateSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
@@ -280,5 +282,44 @@ class ContractServiceTest extends TestCase
 
         $this->expectException(ValidationException::class);
         $this->service->publish($contract);
+    }
+
+    // --- Проверка подписи организации -------------------------------------
+
+    public function test_rejected_organization_signature_keeps_the_previous_one(): void
+    {
+        $contract = $this->service->createFromUpload($this->makeApplication(700.0, null, 'legal'), $this->pdf());
+        $first    = $this->service->attachOrganizationSignature($contract, $this->sig('first.sig'), $this->operator());
+
+        foreach ([
+            FakeSignatureVerifier::invalid(),
+            FakeSignatureVerifier::unavailable(),
+            FakeSignatureVerifier::valid(certificateValidTo: now()->subDay()),
+        ] as $verifier) {
+            $this->app->instance(SignatureVerifier::class, $verifier);
+
+            try {
+                app(ContractService::class)->attachOrganizationSignature(
+                    $contract,
+                    $this->sig('bad.sig'),
+                    $this->operator(),
+                );
+                $this->fail('Подпись должна была быть отклонена');
+            } catch (ValidationException $e) {
+                $this->assertArrayHasKey('signature', $e->errors());
+            }
+
+            $this->assertSame($first->id, $contract->organizationSignature()->first()->id);
+            Storage::disk('local')->assertExists($first->signature_file_path);
+        }
+    }
+
+    public function test_organization_certificate_data_is_saved(): void
+    {
+        $contract  = $this->service->createFromUpload($this->makeApplication(700.0, null, 'legal'), $this->pdf());
+        $signature = $this->service->attachOrganizationSignature($contract, $this->sig(), $this->operator());
+
+        $this->assertSame('1A2B3C4D5E6F', $signature->certificate_serial);
+        $this->assertNotNull($signature->certificate_valid_to);
     }
 }
