@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Enums\ContractStatus;
 use App\Enums\SignatureMethod;
 use App\Enums\SignerType;
+use App\Exceptions\SmsDeliveryFailed;
 use App\Mail\ContractSigningCode;
 use App\Models\Contract;
 use App\Models\ContractPepCode;
@@ -12,7 +13,6 @@ use App\Models\ContractSignature;
 use App\Models\User;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
-use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\ValidationException;
 
@@ -25,6 +25,7 @@ class ContractPepSigningService
     public function __construct(
         private ContractService $contracts,
         private ContractProtocolService $protocols,
+        private CodeDelivery $delivery,
     ) {}
 
     /**
@@ -34,11 +35,12 @@ class ContractPepSigningService
     {
         $this->assertCanSign($contract, $user);
 
-        $email = $contract->client?->email;
+        $client      = $contract->client;
+        $destination = $this->delivery->choose($client?->phone, $client?->email);
 
-        if (! $email) {
+        if (! $destination) {
             throw ValidationException::withMessages([
-                'code' => 'У вас не указан адрес электронной почты. Обратитесь в службу поддержки.',
+                'code' => 'У вас не указаны ни номер телефона, ни адрес электронной почты. Обратитесь в службу поддержки.',
             ]);
         }
 
@@ -46,7 +48,7 @@ class ContractPepSigningService
 
         $code = (string) random_int(100000, 999999);
 
-        $row = DB::transaction(function () use ($contract, $code, $email) {
+        $row = DB::transaction(function () use ($contract, $code, $destination) {
             // Прежние невостребованные коды больше не годятся:
             // действующий код всегда ровно один.
             $contract->pepCodes()->whereNull('confirmed_at')->delete();
@@ -54,20 +56,40 @@ class ContractPepSigningService
             return ContractPepCode::create([
                 'contract_id' => $contract->id,
                 'code_hash'   => Hash::make($code),
-                'channel'     => 'email',
-                'sent_to'     => $email,
+                'channel'     => $destination->channel,
+                'sent_to'     => $destination->address,
                 'expires_at'  => now()->addMinutes(self::CODE_TTL_MINUTES),
             ]);
         });
 
-        // Письмо — после транзакции: если почта не отправится, запись о коде
+        // Отправка — после транзакции: если она не удастся, запись о коде
         // останется, и клиент сможет запросить его заново.
-        Mail::to($email)->send(new ContractSigningCode(
-            $code,
-            $contract->client->display_name,
-            $contract->application_id,
-            self::CODE_TTL_MINUTES,
-        ));
+        try {
+            $actual = $this->delivery->deliver(
+                $destination,
+                "Код для подписания договора: {$code}. Никому его не сообщайте.",
+                new ContractSigningCode(
+                    $code,
+                    $client->display_name,
+                    $contract->application_id,
+                    self::CODE_TTL_MINUTES,
+                ),
+                $client->email,
+            );
+        } catch (SmsDeliveryFailed) {
+            throw ValidationException::withMessages([
+                'code' => 'Не удалось отправить код. Попробуйте позже или обратитесь в службу поддержки.',
+            ]);
+        }
+
+        // СМС не ушла и код отправлен письмом: в записи должно быть то,
+        // что произошло на самом деле, — она идёт в протокол подписания.
+        if ($actual->channel !== $destination->channel) {
+            $row->update([
+                'channel' => $actual->channel,
+                'sent_to' => $actual->address,
+            ]);
+        }
 
         return $row;
     }
@@ -107,7 +129,7 @@ class ContractPepSigningService
 
         if (! Hash::check($code, $row->code_hash)) {
             throw ValidationException::withMessages([
-                'code' => 'Неверный код. Проверьте письмо и попробуйте снова.',
+                'code' => 'Неверный код. Проверьте сообщение и попробуйте снова.',
             ]);
         }
 

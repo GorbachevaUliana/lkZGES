@@ -16,6 +16,7 @@ use App\Models\ContractPepCode;
 use App\Models\User;
 use App\Services\ContractPepSigningService;
 use App\Services\ContractService;
+use App\Services\Sms\SmsSender;
 use Database\Seeders\ApplicationTemplateSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
@@ -23,6 +24,7 @@ use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
+use Tests\Support\FakeSmsSender;
 use Tests\TestCase;
 
 class ContractPepSigningTest extends TestCase
@@ -109,6 +111,77 @@ class ContractPepSigningTest extends TestCase
         $this->assertSame('email', $row->channel);
         $this->assertTrue($row->isUsable());
         Mail::assertSent(ContractSigningCode::class);
+    }
+
+    private function enableSms(FakeSmsSender $sms): void
+    {
+        config(['sms.enabled' => true]);
+        $this->app->instance(SmsSender::class, $sms);
+        $this->pep = app(ContractPepSigningService::class);
+    }
+
+    public function test_code_goes_by_sms_when_enabled(): void
+    {
+        $this->enableSms($sms = new FakeSmsSender());
+        $contract = $this->awaitingContract();
+
+        $row = $this->pep->sendCode($contract, $this->user);
+
+        $this->assertSame('sms', $row->channel);
+        $this->assertSame('+79000000000', $row->sent_to);
+        $this->assertCount(1, $sms->sent);
+        $this->assertSame('+79000000000', $sms->sent[0]['phone']);
+        $this->assertMatchesRegularExpression('/\d{6}/', $sms->sent[0]['text']);
+        Mail::assertNothingSent();
+    }
+
+    public function test_code_goes_by_email_while_sms_is_disabled(): void
+    {
+        $sms = new FakeSmsSender();
+        $this->app->instance(SmsSender::class, $sms);
+        $this->pep = app(ContractPepSigningService::class);
+        $contract  = $this->awaitingContract();
+
+        $row = $this->pep->sendCode($contract, $this->user);
+
+        $this->assertSame('email', $row->channel);
+        $this->assertSame([], $sms->sent);
+    }
+
+    public function test_unsuitable_phone_falls_back_to_email(): void
+    {
+        $this->enableSms($sms = new FakeSmsSender());
+        $contract = $this->awaitingContract();
+        $contract->client->forceFill(['phone' => '83952123456'])->save();
+
+        $row = $this->pep->sendCode($contract->fresh(), $this->user);
+
+        $this->assertSame('email', $row->channel);
+        $this->assertSame([], $sms->sent);
+        Mail::assertSent(ContractSigningCode::class);
+    }
+
+    public function test_failed_sms_falls_back_to_email_and_is_recorded(): void
+    {
+        $this->enableSms(FakeSmsSender::failing());
+        $contract = $this->awaitingContract();
+
+        $row = $this->pep->sendCode($contract, $this->user);
+
+        $this->assertSame('email', $row->channel);
+        $this->assertSame('ivan@example.test', $row->sent_to);
+        $this->assertSame('email', $row->fresh()->channel);
+        Mail::assertSent(ContractSigningCode::class);
+    }
+
+    public function test_failed_sms_without_email_is_reported(): void
+    {
+        $this->enableSms(FakeSmsSender::failing());
+        $contract = $this->awaitingContract();
+        $contract->client->forceFill(['email' => null])->save();
+
+        $this->expectException(ValidationException::class);
+        $this->pep->sendCode($contract->fresh(), $this->user);
     }
 
     public function test_second_code_request_is_throttled(): void

@@ -185,7 +185,7 @@ export default function ContractSigningCard({ contract }) {
                             ) : (
                                 <Box display="flex" gap={2} alignItems="flex-start" flexWrap="wrap">
                                     <TextField
-                                        label="Код из письма"
+                                        label="Код подтверждения"
                                         value={code}
                                         onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
                                         inputProps={{ inputMode: 'numeric', maxLength: 6 }}

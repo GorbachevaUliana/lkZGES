@@ -6,15 +6,17 @@ use App\Mail\AccountLinkCode;
 use App\Models\Client;
 use App\Models\Property;
 use App\Models\User;
+use App\Services\Sms\SmsSender;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Mail;
+use Tests\Support\FakeSmsSender;
 use Tests\TestCase;
 
 class AccountLinkEmailFallbackTest extends TestCase
 {
     use RefreshDatabase;
 
-    private function makeMatchingClient(?string $email): void
+    private function makeMatchingClient(?string $email, ?string $phone = null): void
     {
         $client = Client::create([
             'client_type' => 'individual',
@@ -22,6 +24,7 @@ class AccountLinkEmailFallbackTest extends TestCase
             'first_name'  => 'Иван',
             'middle_name' => 'Иванович',
             'email'       => $email,
+            'phone'       => $phone,
         ]);
 
         Property::create([
@@ -64,6 +67,96 @@ class AccountLinkEmailFallbackTest extends TestCase
             return $mail->hasTo('client@example.com')
                 && ! $mail->hasTo('registrant@example.com');
         });
+        $this->assertNotNull($user->fresh()->link_code);
+    }
+
+    // --- СМС -----------------------------------------------------------------
+
+    private function enableSms(FakeSmsSender $sms): void
+    {
+        config(['sms.enabled' => true]);
+        $this->app->instance(SmsSender::class, $sms);
+    }
+
+    public function test_code_goes_by_sms_when_enabled(): void
+    {
+        Mail::fake();
+        $this->enableSms($sms = new FakeSmsSender());
+        $this->makeMatchingClient('client@example.com', '8 (900) 123-45-67');
+        $user = User::factory()->create(['email' => 'registrant@example.com']);
+
+        $this->actingAs($user)->post(route('account.link'), $this->payload);
+
+        $this->assertCount(1, $sms->sent);
+        $this->assertSame('+79001234567', $sms->sent[0]['phone']);
+        Mail::assertNothingSent();
+        $this->assertNotNull($user->fresh()->link_code);
+    }
+
+    public function test_client_without_email_gets_sms(): void
+    {
+        Mail::fake();
+        $this->enableSms($sms = new FakeSmsSender());
+        $this->makeMatchingClient(null, '89001234567');
+        $user = User::factory()->create(['email' => 'registrant@example.com']);
+
+        $this->actingAs($user)->post(route('account.link'), $this->payload);
+
+        $this->assertCount(1, $sms->sent);
+        $this->assertNotNull($user->fresh()->link_code);
+    }
+
+    public function test_phone_is_ignored_while_sms_is_disabled(): void
+    {
+        Mail::fake();
+        $this->app->instance(SmsSender::class, $sms = new FakeSmsSender());
+        $this->makeMatchingClient(null, '89001234567');
+        $user = User::factory()->create(['email' => 'registrant@example.com']);
+
+        $this->actingAs($user)->post(route('account.link'), $this->payload);
+
+        $this->assertSame([], $sms->sent);
+        Mail::assertNothingSent();
+        $this->assertNull($user->fresh()->link_code);
+    }
+
+    public function test_second_request_within_a_minute_sends_nothing_new(): void
+    {
+        Mail::fake();
+        $this->enableSms($sms = new FakeSmsSender());
+        $this->makeMatchingClient(null, '89001234567');
+        $user = User::factory()->create(['email' => 'registrant@example.com']);
+
+        $this->actingAs($user)->post(route('account.link'), $this->payload);
+        $first = $user->fresh()->link_code;
+        $this->actingAs($user)->post(route('account.link'), $this->payload);
+
+        $this->assertCount(1, $sms->sent);
+        $this->assertSame($first, $user->fresh()->link_code);
+    }
+
+    public function test_failed_sms_without_email_leaves_no_code(): void
+    {
+        Mail::fake();
+        $this->enableSms(FakeSmsSender::failing());
+        $this->makeMatchingClient(null, '89001234567');
+        $user = User::factory()->create(['email' => 'registrant@example.com']);
+
+        $this->actingAs($user)->post(route('account.link'), $this->payload);
+
+        $this->assertNull($user->fresh()->link_code);
+    }
+
+    public function test_failed_sms_falls_back_to_client_email(): void
+    {
+        Mail::fake();
+        $this->enableSms(FakeSmsSender::failing());
+        $this->makeMatchingClient('client@example.com', '89001234567');
+        $user = User::factory()->create(['email' => 'registrant@example.com']);
+
+        $this->actingAs($user)->post(route('account.link'), $this->payload);
+
+        Mail::assertSent(AccountLinkCode::class, fn ($mail) => $mail->hasTo('client@example.com'));
         $this->assertNotNull($user->fresh()->link_code);
     }
 }

@@ -21,6 +21,24 @@ class AppServiceProvider extends ServiceProvider
                 config('contracts.cryptcp_timeout'),
             ),
         );
+
+        $this->app->bind(\App\Services\Sms\SmsSender::class, function () {
+            $driver = config('sms.driver');
+
+            // Драйвер "log" пишет код прямо в журнал: любой, кто читает
+            // журнал, мог бы подписать чужой договор. На боевом сервере
+            // при включённых СМС это недопустимо.
+            if ($driver === 'log' && config('sms.enabled') && $this->app->isProduction()) {
+                throw new \RuntimeException(
+                    'СМС включены, но драйвер "log" не отправляет сообщения. Подключите драйвер провайдера.'
+                );
+            }
+
+            return match ($driver) {
+                'log'   => new \App\Services\Sms\LogSmsSender(),
+                default => throw new \InvalidArgumentException("Неизвестный драйвер СМС: {$driver}"),
+            };
+        });
     }
 
     /**

@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Client;
 
+use App\DTO\CodeDestination;
 use App\Http\Controllers\Controller;
 use App\Models\Contract;
 use App\Services\ContractPepSigningService;
@@ -25,7 +26,7 @@ class ContractSigningController extends Controller
     public function sendCode(Request $request, Contract $contract): RedirectResponse
     {
         $code = $this->pepSigning->sendCode($contract, $request->user());
-        return back()->with('success', 'Код отправлен на ' . $this->mask($code->sent_to));
+        return back()->with('success', 'Код отправлен на ' . CodeDestination::maskFor($code->channel, $code->sent_to));
     }
 
     public function sign(Request $request, Contract $contract): RedirectResponse
@@ -33,7 +34,7 @@ class ContractSigningController extends Controller
         $request->validate(
             ['code' => ['required', 'digits:6']],
             [
-                'code.required' => 'Введите код из письма.',
+                'code.required' => 'Введите код из сообщения.',
                 'code.digits'   => 'Код состоит из 6 цифр.',
             ]
         );
@@ -47,18 +48,6 @@ class ContractSigningController extends Controller
         );
 
         return back()->with('success', 'Договор подписан.');
-    }
-
-    /**
-     * ivan@mail.ru → i***@mail.ru
-     *
-     * Полный адрес хранится в базе — он нужен как доказательство.
-     * Маскировка только для показа на экране.
-     */
-    private function mask(string $email): string
-    {
-        [$name, $domain] = array_pad(explode('@', $email, 2), 2, '');
-        return mb_substr($name, 0, 1) . '***' . ($domain ? '@' . $domain : '');
     }
 
     /**

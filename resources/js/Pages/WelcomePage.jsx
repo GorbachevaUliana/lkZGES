@@ -89,14 +89,14 @@ function StepVerify({ maskedEmail }) {
                 sx={{ borderRadius: '12px', mb: 3 }}
             >
                 {maskedEmail
-                    ? <>Код отправлен на <strong>{maskedEmail}</strong>. Проверьте почту.</>
-                    : 'Если данные верны, вы получите письмо с кодом на email, указанный в вашем договоре.'}
+                    ? <>Код отправлен на <strong>{maskedEmail}</strong>.</>
+                    : 'Если данные верны, вы получите код на телефон или email, указанные в вашем договоре.'}
             </Alert>
 
             <form onSubmit={submit}>
                 <TextField
                     fullWidth
-                    label="Код из письма"
+                    label="Код подтверждения"
                     placeholder="123456"
                     margin="normal"
                     value={data.code}
@@ -207,7 +207,7 @@ export default function WelcomePage({ step = 'link', maskedEmail }) {
                                             {isVerifyStep ? 'Подтверждение' : 'Я уже клиент'}
                                         </Typography>
                                         <Typography variant="body2" sx={{ color: '#A3AED0' }}>
-                                            {isVerifyStep ? 'Введите код из письма' : 'Есть действующий договор'}
+                                            {isVerifyStep ? 'Введите полученный код' : 'Есть действующий договор'}
                                         </Typography>
                                     </Box>
                                 </Box>
